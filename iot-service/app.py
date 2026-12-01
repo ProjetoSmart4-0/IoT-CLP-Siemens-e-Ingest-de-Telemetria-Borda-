@@ -5,8 +5,8 @@ Recebe a telemetria publicada pelo gateway Node-RED (CLP Siemens S7-1200) e grav
 na tabela `telemetry_logs` do Neon Serverless Postgres.
 
 Duas formas de entrada (ambas usam a MESMA função de gravação):
-  1. Assinante MQTT  (MQTT_SUBSCRIBE=true) — escuta `industria40/telemetry/data` no HiveMQ Cloud.
-  2. HTTP            POST /api/v1/telemetry/ingest  (lote ou mensagem única, header X-API-Key).
+1. Assinante MQTT  (MQTT_SUBSCRIBE=true) — escuta `industria40/telemetry/data` no HiveMQ Cloud.
+2. HTTP            POST /api/v1/telemetry/ingest  (lote ou mensagem única, header X-API-Key).
 
 Idempotência: cada mensagem traz `msg_id` gerado na borda. Mensagens reenviadas após uma
 queda de rede (store-and-forward) NÃO são gravadas duas vezes.
@@ -19,6 +19,7 @@ Integração com o API Gateway do Grupo 5 (https://smart40-auth-gateway.onrender
   também pode ser chamada direto, sem passar pelo gateway).
 
 Rotas (contrato openapi-spec.yaml, prefixo /api/v1). Perfis: ver RBAC_PROFILE abaixo.
+  GET  /                             -> painel de teste HTML (painel-teste/painel-teste-botoes.html)
   GET  /health                       -> teste do banco (503 se o banco cair)
   GET  /health/live                  -> liveness (não toca no banco; usado pelo Render)
   GET  /api/v1/telemetry             -> índice do serviço (sem JWT)
@@ -44,11 +45,13 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 import jwt
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
@@ -470,6 +473,14 @@ def _to_status(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+@app.get("/", include_in_schema=False)
+def abrir_painel():
+    painel = Path(__file__).parent / "painel-teste" / "painel-teste-botoes.html"
+    if not painel.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Painel de teste não encontrado")
+    return FileResponse(painel)
+
+
 @app.get("/health", tags=["infra"])
 def health(request: Request):
     db_ok = True
@@ -540,8 +551,8 @@ def telemetry_history(minutes: int = Query(60, ge=1, le=10080), limit: int = Que
 def telemetry_command(cmd: MachineCommand, request: Request, user=Depends(get_current_user)):
     """Valida, registra e publica o comando em industria40/telemetry/commands (QoS 1) para a borda.
 
-    - START/STOP/RESET: só ROLES_COMMAND; os demais recebem 403.
-    - EMERGENCY_STOP (ou EMERGENCY): EXCEÇÃO combinada com o Grupo 5 — qualquer perfil logado pode
+- START/STOP/RESET: só ROLES_COMMAND; os demais recebem 403.
+- EMERGENCY_STOP (ou EMERGENCY): EXCEÇÃO combinada com o Grupo 5 — qualquer perfil logado pode
       pedir, e o pedido é SEMPRE registrado em log (nível WARNING, com usuário, perfil e IP).
       A borda trata o mesmo comando como exceção (flow_spa_websocket.json, "validarComandoNuvem").
     Um comando web NUNCA substitui a emergência física, que atua direto no hardware. Fora do
