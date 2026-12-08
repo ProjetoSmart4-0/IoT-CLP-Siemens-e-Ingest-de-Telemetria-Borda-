@@ -13,7 +13,7 @@
 
 ## O que foi feito enquanto isso (PASS WITH LIMITATION)
 
-- Endereços levantados do `flows.json` que já roda na bancada → `docs/tags/tabela-tags-grupo1.csv` (status A CONFIRMAR).
+- Endereços levantados do `docs/legado/flows-bancada-antigo.json` (fluxo antigo da bancada) → `docs/tags/tabela-tags-grupo1.csv` (status A CONFIRMAR).
 - Fluxo principal rodando com **simulador** (mesmos nomes de tags) e testes automatizados passando.
 - Fluxo de diagnóstico isolado pronto e **desativado** (`node-red/node-red-flow-diagnostico-s7.json`).
 

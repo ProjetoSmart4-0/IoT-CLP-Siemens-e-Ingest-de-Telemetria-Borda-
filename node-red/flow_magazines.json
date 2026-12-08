@@ -1,0 +1,265 @@
+[
+    {
+        "id": "mag_tab",
+        "type": "tab",
+        "label": "G1 - Magazines (CLP)",
+        "disabled": true,
+        "env": [],
+        "info": "SOMENTE LEITURA. Vem DESLIGADA: os endereços saíram dos roteiros do curso e NÃO foram confirmados na bancada.\n\nAntes de ativar, o responsável pela automação deve confirmar IP, endereço, tipo e significado do número.\nConflito conhecido: o guia da Sprint 3 usa DB1,INT2 do .30 para a velocidade, o que sobrepõe DB1,B2.\nNo TIA Portal: PUT/GET permitido e DB1 sem 'Optimized block access'."
+    },
+    {
+        "id": "mag_com",
+        "type": "comment",
+        "z": "mag_tab",
+        "name": "NÃO ative antes de confirmar os endereços (ver descrição da aba)",
+        "info": "",
+        "x": 260,
+        "y": 40,
+        "wires": []
+    },
+    {
+        "id": "mag_ep_estoque",
+        "type": "s7 endpoint",
+        "transport": "iso-on-tcp",
+        "address": "192.168.150.10",
+        "port": "102",
+        "rack": "0",
+        "slot": "1",
+        "localtsaphi": "01",
+        "localtsaplo": "00",
+        "remotetsaphi": "01",
+        "remotetsaplo": "00",
+        "connmode": "rack-slot",
+        "adapter": "",
+        "busaddr": "2",
+        "cycletime": "100",
+        "timeout": "2000",
+        "name": "Magazine estoque 192.168.150.10 (somente leitura)",
+        "vartable": [
+            {
+                "addr": "DB1,B2",
+                "name": "magazine"
+            }
+        ],
+        "z": "mag_tab"
+    },
+    {
+        "id": "mag_in_estoque",
+        "type": "s7 in",
+        "z": "mag_tab",
+        "endpoint": "mag_ep_estoque",
+        "mode": "all",
+        "variable": "",
+        "diff": false,
+        "name": "ler magazine estoque",
+        "x": 160,
+        "y": 100,
+        "wires": [
+            [
+                "mag_marca_estoque"
+            ]
+        ]
+    },
+    {
+        "id": "mag_marca_estoque",
+        "type": "function",
+        "z": "mag_tab",
+        "name": "estação estoque",
+        "func": "msg.estacao = 'estoque';\nreturn msg;",
+        "outputs": 1,
+        "x": 400,
+        "y": 100,
+        "wires": [
+            [
+                "mag_gravar"
+            ]
+        ]
+    },
+    {
+        "id": "mag_ep_processo",
+        "type": "s7 endpoint",
+        "transport": "iso-on-tcp",
+        "address": "192.168.150.20",
+        "port": "102",
+        "rack": "0",
+        "slot": "1",
+        "localtsaphi": "01",
+        "localtsaplo": "00",
+        "remotetsaphi": "01",
+        "remotetsaplo": "00",
+        "connmode": "rack-slot",
+        "adapter": "",
+        "busaddr": "2",
+        "cycletime": "100",
+        "timeout": "2000",
+        "name": "Magazine processo 192.168.150.20 (somente leitura)",
+        "vartable": [
+            {
+                "addr": "DB1,B2",
+                "name": "magazine"
+            }
+        ],
+        "z": "mag_tab"
+    },
+    {
+        "id": "mag_in_processo",
+        "type": "s7 in",
+        "z": "mag_tab",
+        "endpoint": "mag_ep_processo",
+        "mode": "all",
+        "variable": "",
+        "diff": false,
+        "name": "ler magazine processo",
+        "x": 160,
+        "y": 170,
+        "wires": [
+            [
+                "mag_marca_processo"
+            ]
+        ]
+    },
+    {
+        "id": "mag_marca_processo",
+        "type": "function",
+        "z": "mag_tab",
+        "name": "estação processo",
+        "func": "msg.estacao = 'processo';\nreturn msg;",
+        "outputs": 1,
+        "x": 400,
+        "y": 170,
+        "wires": [
+            [
+                "mag_gravar"
+            ]
+        ]
+    },
+    {
+        "id": "mag_ep_montagem",
+        "type": "s7 endpoint",
+        "transport": "iso-on-tcp",
+        "address": "192.168.150.30",
+        "port": "102",
+        "rack": "0",
+        "slot": "1",
+        "localtsaphi": "01",
+        "localtsaplo": "00",
+        "remotetsaphi": "01",
+        "remotetsaplo": "00",
+        "connmode": "rack-slot",
+        "adapter": "",
+        "busaddr": "2",
+        "cycletime": "100",
+        "timeout": "2000",
+        "name": "Magazine montagem 192.168.150.30 (somente leitura)",
+        "vartable": [
+            {
+                "addr": "DB1,B2",
+                "name": "magazine"
+            }
+        ],
+        "z": "mag_tab"
+    },
+    {
+        "id": "mag_in_montagem",
+        "type": "s7 in",
+        "z": "mag_tab",
+        "endpoint": "mag_ep_montagem",
+        "mode": "all",
+        "variable": "",
+        "diff": false,
+        "name": "ler magazine montagem",
+        "x": 160,
+        "y": 240,
+        "wires": [
+            [
+                "mag_marca_montagem"
+            ]
+        ]
+    },
+    {
+        "id": "mag_marca_montagem",
+        "type": "function",
+        "z": "mag_tab",
+        "name": "estação montagem",
+        "func": "msg.estacao = 'montagem';\nreturn msg;",
+        "outputs": 1,
+        "x": 400,
+        "y": 240,
+        "wires": [
+            [
+                "mag_gravar"
+            ]
+        ]
+    },
+    {
+        "id": "mag_ep_expedicao",
+        "type": "s7 endpoint",
+        "transport": "iso-on-tcp",
+        "address": "192.168.150.40",
+        "port": "102",
+        "rack": "0",
+        "slot": "1",
+        "localtsaphi": "01",
+        "localtsaplo": "00",
+        "remotetsaphi": "01",
+        "remotetsaplo": "00",
+        "connmode": "rack-slot",
+        "adapter": "",
+        "busaddr": "2",
+        "cycletime": "100",
+        "timeout": "2000",
+        "name": "Magazine expedicao 192.168.150.40 (somente leitura)",
+        "vartable": [
+            {
+                "addr": "DB1,B2",
+                "name": "magazine"
+            }
+        ],
+        "z": "mag_tab"
+    },
+    {
+        "id": "mag_in_expedicao",
+        "type": "s7 in",
+        "z": "mag_tab",
+        "endpoint": "mag_ep_expedicao",
+        "mode": "all",
+        "variable": "",
+        "diff": false,
+        "name": "ler magazine expedicao",
+        "x": 160,
+        "y": 310,
+        "wires": [
+            [
+                "mag_marca_expedicao"
+            ]
+        ]
+    },
+    {
+        "id": "mag_marca_expedicao",
+        "type": "function",
+        "z": "mag_tab",
+        "name": "estação expedicao",
+        "func": "msg.estacao = 'expedicao';\nreturn msg;",
+        "outputs": 1,
+        "x": 400,
+        "y": 310,
+        "wires": [
+            [
+                "mag_gravar"
+            ]
+        ]
+    },
+    {
+        "id": "mag_gravar",
+        "type": "function",
+        "z": "mag_tab",
+        "name": "gravarMagazine",
+        "outputs": 1,
+        "x": 640,
+        "y": 205,
+        "wires": [
+            []
+        ],
+        "func": "// Guarda a leitura de um magazine. Só vale com INPUT_MODE=CLP (aba de ingestão).\n// Leitura inválida é ignorada: o último valor bom fica e envelhece (magazineStale).\nif (global.get('edge_input_mode') !== 'CLP') { return null; }\nconst v = msg.payload && msg.payload.magazine;\nif (!Number.isInteger(v) || v < 0 || v > 255) {\n    node.status({ fill: 'red', shape: 'ring', text: msg.estacao + ': leitura inválida' });\n    return null;\n}\nconst mags = Object.assign({}, global.get('magazines') || {});\nmags[msg.estacao] = { valor: v, lidoEm: Date.now(), origem: 'CLP' };\nglobal.set('magazines', mags);\nreturn null;"
+    }
+]

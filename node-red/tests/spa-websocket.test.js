@@ -5,6 +5,7 @@ const fs = require("fs"), path = require("path"), assert = require("assert");
 const ROOT = path.join(__dirname, "..");
 const ING = JSON.parse(fs.readFileSync(path.join(ROOT, "flow_ingestao_n2.json"), "utf8"));
 const SPA = JSON.parse(fs.readFileSync(path.join(ROOT, "flow_spa_websocket.json"), "utf8"));
+const NUV = JSON.parse(fs.readFileSync(path.join(ROOT, "flow_nuvem_broker.json"), "utf8"));
 const ENV = { INPUT_MODE: "SIMULADOR" }; const G = {};
 function mk(flow, name) {
     const n = flow.find(x => x.type === "function" && x.name === name); if (!n) throw new Error("Nó não encontrado: " + name);
@@ -77,10 +78,10 @@ const t = pub(); for (const k of ["timestamp", "roboUR", "esteira", "estacoes", 
 assert.deepStrictEqual(Object.keys(t.estacoes).sort(), ["estoque", "expedicao", "montagem", "processo"]);
 console.log("ok  contrato da telemetria completo (4 estações)");
 
-const ids = new Set([...ING, ...SPA].map(n => n.id)); assert.strictEqual(ids.size, ING.length + SPA.length, "ids duplicados");
+const ids = new Set([...ING, ...SPA, ...NUV].map(n => n.id)); assert.strictEqual(ids.size, ING.length + SPA.length + NUV.length, "ids duplicados");
 for (const n of SPA) { for (const w of (n.wires || []).flat()) assert.ok(ids.has(w), "wire órfão " + w); for (const l of (n.links || [])) assert.ok(ids.has(l), "link órfão " + l); }
 const lo = ING.find(n => n.id === "spa_lo_amostra"), li = SPA.find(n => n.id === "spa_li_amostra");
-assert.ok(lo.links.includes(li.id) && li.links.includes(lo.id)); assert.ok(!SPA.concat(ING).some(n => n.type === "s7 out"));
+assert.ok(lo.links.includes(li.id) && li.links.includes(lo.id)); assert.ok(!SPA.concat(ING, NUV).some(n => n.type === "s7 out"));
 console.log("ok  links entre as abas íntegros, sem wires órfãos, sem s7 out");
 
 // ------------------------------------------------------------------ TRILHO 5: comandos do API Gateway G5 via MQTT
@@ -132,5 +133,75 @@ ENV.INPUT_MODE = "CLP"; r = cmdNuvem(env5({ command: "EMERGENCY", expires_at: nu
 assert.strictEqual(r.ackMqtt.aceito, false); assert.strictEqual(r.sim, null); assert.match(r.ackMqtt.motivo, /somente leitura/);
 ENV.INPUT_MODE = "SIMULADOR"; console.log("ok  G5: modo CLP continua somente leitura (ack aceito=false)");
 comando({ acao: "RESET", origem: O }); ciclo(5);
+
+// ------------------------------------------------------------------ correções: modo desconhecido, segurança, dado velho
+delete ENV.INPUT_MODE; delete G.edge_input_mode;
+r = comando({ acao: "EMERGENCY_STOP" }); assert.strictEqual(r.ack.aceito, false); assert.strictEqual(r.sim, null);
+assert.strictEqual(r.ack.modo, "DESCONHECIDO"); ENV.INPUT_MODE = "SIMULADOR"; console.log("ok  modo desconhecido: comando recusado");
+
+const amostra = (seg) => ({ payload: { stations: { processo: { seguranca_ok: seg } }, buttons: {}, flags: {} } });
+montar.run(amostra(false)); assert.strictEqual(st().processo.segurancaOK, false); assert.strictEqual(st().montagem.segurancaOK, null);
+montar.run(amostra(true)); assert.strictEqual(st().processo.segurancaOK, true); console.log("ok  segurancaOK por estação");
+assert.strictEqual(pub().stale, false); G.telemetria_lida_em = Date.now() - 10000;
+assert.strictEqual(pub().stale, true); assert.ok(pub().ultimaLeitura); console.log("ok  sem leitura nova -> stale=true");
+
+const broker = mk(NUV, "validarComandoBroker");
+function cmdBroker(c) {
+    const out = broker.run({ payload: JSON.stringify(c) }); if (!out) return null;
+    const [ok, nack] = out; if (!ok) return { ack: nack.payload };
+    const [toSim, ws, mq, nuvemAck] = aplicar.run(ok); assert.ok(ws === null && mq === null);
+    return { ack: nuvemAck.payload, sim: toSim };
+}
+assert.ok(cmdBroker({ acao: "START", origem: O, id: "b1" }).ack.aceito);
+assert.strictEqual(cmdBroker({ acao: "START", origem: "hacker" }).ack.aceito, false);
+assert.strictEqual(cmdBroker({ tipo: "erro", acao: "START" }), null);
+ENV.INPUT_MODE = "CLP"; r = cmdBroker({ acao: "EMERGENCY_STOP", origem: O });
+assert.strictEqual(r.ack.aceito, false); assert.strictEqual(r.sim, null); ENV.INPUT_MODE = "SIMULADOR";
+console.log("ok  broker da nuvem: valida origem, responde ao broker e não escreve no CLP");
+
+// ------------------------------------------------------------------ contadores dos magazines
+const MAG = JSON.parse(fs.readFileSync(path.join(ROOT, "flow_magazines.json"), "utf8"));
+const gravarMag = mk(MAG, "gravarMagazine");
+const ler = (estacao, v) => gravarMag.run(mk(MAG, "estação " + estacao).run({ payload: { magazine: v } }));
+
+ENV.INPUT_MODE = "SIMULADOR"; delete G.magazines; ciclo(2);
+assert.deepStrictEqual(Object.values(st()).map(x => x.magazine), [8, 6, 4, 2]);
+assert.ok(Object.values(st()).every(x => x.magazineOrigem === "SIMULADOR" && x.magazineStale === false));
+console.log("ok  magazines no simulador, marcados como SIMULADOR");
+
+G.edge_input_mode = "CLP";                       // troca para o CLP: valor simulado não pode aparecer
+assert.ok(Object.values(st()).every(x => x.magazine === 0 && x.magazineOrigem === null));
+console.log("ok  modo CLP sem leitura: origem null (valor simulado não vaza)");
+
+ler("estoque", 5); ler("montagem", 0);
+assert.strictEqual(st().estoque.magazine, 5); assert.strictEqual(st().estoque.magazineOrigem, "CLP");
+assert.strictEqual(st().montagem.magazine, 0); assert.strictEqual(st().montagem.magazineOrigem, "CLP");
+assert.strictEqual(st().processo.magazineOrigem, null);
+console.log("ok  leitura do CLP por estação; zero lido é diferente de sem leitura");
+
+for (const ruim of [-1, 256, 1.5, "3", null, undefined]) ler("estoque", ruim);
+assert.strictEqual(st().estoque.magazine, 5); console.log("ok  leitura inválida é ignorada");
+
+G.magazines.estoque.lidoEm = Date.now() - 10000;
+assert.strictEqual(st().estoque.magazine, 5); assert.strictEqual(st().estoque.magazineStale, true);
+console.log("ok  CLP parado: mantém o último valor e marca como antigo");
+
+G.edge_input_mode = "SIMULADOR"; delete G.magazines; ler("estoque", 7);
+assert.strictEqual(G.magazines, undefined); console.log("ok  leitura do CLP é ignorada fora do modo CLP");
+
+assert.strictEqual(MAG.find(n => n.type === "tab").disabled, true);
+assert.ok(MAG.filter(n => n.type === "s7 endpoint").every(n => n.z === "mag_tab"));
+assert.ok(!MAG.some(n => n.type === "s7 out"));
+const todos = [...ING, ...SPA, ...NUV, ...MAG]; assert.strictEqual(new Set(todos.map(n => n.id)).size, todos.length);
+console.log("ok  aba de magazines vem desligada, só leitura, sem ids repetidos");
+
+// troca SIMULADOR -> CLP sem o CLP responder: o modo antigo não pode continuar valendo
+ENV.INPUT_MODE = "SIMULADOR"; ciclo(2); assert.strictEqual(G.edge_input_mode, "SIMULADOR");
+ENV.INPUT_MODE = "CLP"; ciclo(1); assert.strictEqual(G.edge_input_mode, "CLP");
+delete ENV.INPUT_MODE;                               // a aba SPA não enxerga a variável da aba de ingestão
+G.edge_input_mode = "CLP";
+r = comando({ acao: "EMERGENCY_STOP" }); assert.strictEqual(r.ack.aceito, false); assert.strictEqual(r.ack.modo, "CLP");
+assert.ok(Object.values(st()).every(x => x.magazineOrigem === null)); ENV.INPUT_MODE = "SIMULADOR";
+console.log("ok  CLP sem resposta: modo atualizado, comando recusado e magazines sem leitura");
 
 console.log("\nTODOS OS TESTES DO flow_spa_websocket.json PASSARAM");

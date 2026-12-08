@@ -1,0 +1,116 @@
+[
+    {
+        "id": "nuvem_tab",
+        "type": "tab",
+        "label": "G1 - Nuvem (broker WebSocket)",
+        "disabled": false,
+        "info": "Antes de iniciar o Node-RED defina a variável de ambiente do notebook BROKER_WS_URL=wss://SEU-SERVICO.onrender.com/ws?token=VALOR_DA_INGEST_API_KEY. Nunca grave o token dentro do fluxo."
+    },
+    {
+        "id": "nuvem_com",
+        "type": "comment",
+        "z": "nuvem_tab",
+        "name": "URL e token vêm de BROKER_WS_URL (variável de ambiente). Nada é escrito no CLP.",
+        "x": 330,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "nuvem_li_tel",
+        "type": "link in",
+        "z": "nuvem_tab",
+        "name": "telemetria 500 ms",
+        "links": [
+            "spa_lo_tel_nuvem"
+        ],
+        "x": 200,
+        "y": 140,
+        "wires": [
+            [
+                "nuvem_ws_out"
+            ]
+        ]
+    },
+    {
+        "id": "nuvem_li_ack",
+        "type": "link in",
+        "z": "nuvem_tab",
+        "name": "acks",
+        "links": [
+            "spa_lo_ack_nuvem"
+        ],
+        "x": 200,
+        "y": 200,
+        "wires": [
+            [
+                "nuvem_ws_out"
+            ]
+        ]
+    },
+    {
+        "id": "nuvem_ws_out",
+        "type": "websocket out",
+        "z": "nuvem_tab",
+        "name": "→ broker na nuvem",
+        "server": "",
+        "client": "nuvem_ws_cfg",
+        "x": 470,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "nuvem_ws_in",
+        "type": "websocket in",
+        "z": "nuvem_tab",
+        "name": "← comandos do broker",
+        "server": "",
+        "client": "nuvem_ws_cfg",
+        "x": 200,
+        "y": 300,
+        "wires": [
+            [
+                "nuvem_validar"
+            ]
+        ]
+    },
+    {
+        "id": "nuvem_validar",
+        "type": "function",
+        "z": "nuvem_tab",
+        "name": "validarComandoBroker",
+        "func": "// Comandos vindos do broker WebSocket da nuvem. O broker já autenticou o grupo e carimbou \"origem\".\n// Saída 1 -> aplicarComando (aba SPA) · Saída 2 -> recusa devolvida ao broker.\nlet c = msg.payload;\nif (typeof c === 'string') { try { c = JSON.parse(c); } catch (e) { return null; } }\nif (!c || typeof c !== 'object' || c.tipo || c.estacoes || !c.acao) { return null; }\nconst nack = (motivo) => [null, { payload: { tipo: 'ack', acao: c.acao, origem: c.origem || null, id: c.id || null,\n    aceito: false, motivo: motivo, ts: new Date().toISOString() } }];\nif (!['START', 'STOP', 'RESET', 'EMERGENCY_STOP'].includes(c.acao)) { return nack('ação desconhecida'); }\nif (c.acao === 'EMERGENCY_STOP') {\n    node.warn('AUDITORIA EMERGENCY_STOP via broker origem=' + (c.origem || '?') + ' id=' + (c.id || '-'));\n} else if (!/^unidade1-grupo[1-5]$/.test(c.origem || '')) {\n    node.warn('Comando rejeitado de origem: ' + c.origem);\n    return nack('origem não permitida');\n}\nmsg.comando = { acao: c.acao, origem: c.origem || null, id: c.id || null, canal: 'broker' };\ndelete msg._session;\nreturn [msg, null];",
+        "outputs": 2,
+        "x": 450,
+        "y": 300,
+        "wires": [
+            [
+                "nuvem_lo_cmd"
+            ],
+            [
+                "nuvem_ws_out"
+            ]
+        ]
+    },
+    {
+        "id": "nuvem_lo_cmd",
+        "type": "link out",
+        "z": "nuvem_tab",
+        "name": "→ aplicarComando",
+        "mode": "link",
+        "links": [
+            "spa_li_broker"
+        ],
+        "x": 640,
+        "y": 280,
+        "wires": []
+    },
+    {
+        "id": "nuvem_ws_cfg",
+        "type": "websocket-client",
+        "path": "${BROKER_WS_URL}",
+        "tls": "",
+        "wholemsg": "false",
+        "hb": "30",
+        "subprotocol": ""
+    }
+]

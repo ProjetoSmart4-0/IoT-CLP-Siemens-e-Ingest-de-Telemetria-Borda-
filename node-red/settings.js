@@ -13,7 +13,19 @@ try {
     console.warn("[grupo1] node:sqlite indisponível (" + process.version + "). Use Node.js 22.13+ para a outbox.");
 }
 
+// Por padrão o Node-RED só atende o próprio notebook (editor, /ws e /replay/s7 ficam fora da rede).
+// Para liberar na rede da bancada: NODE_RED_HOST=0.0.0.0 E defina NODE_RED_ADMIN_HASH.
+const uiHost = process.env.NODE_RED_HOST || "127.0.0.1";
+// Senha do editor: gere o hash com `node-red admin hash-pw` e coloque em NODE_RED_ADMIN_HASH.
+const adminHash = process.env.NODE_RED_ADMIN_HASH || "";
+if (uiHost !== "127.0.0.1" && !adminHash) {
+    console.warn("[grupo1] ATENÇÃO: Node-RED exposto na rede SEM senha no editor.");
+}
+
 module.exports = {
+    uiHost: uiHost,
+    ...(adminHash ? { adminAuth: { type: "credentials", users: [
+        { username: process.env.NODE_RED_ADMIN_USER || "grupo1", password: adminHash, permissions: "*" }] } } : {}),
     flowFile: "flows.json",
     uiPort: process.env.PORT || 1880,
     // Chave para criptografar as credenciais (usuário/senha do HiveMQ) em flows_cred.json
@@ -31,10 +43,6 @@ module.exports = {
         outboxPath:  process.env.OUTBOX_PATH  || path.join(__dirname, "outbox_n2.sqlite"),
         captureFile: process.env.CAPTURE_FILE || path.join(__dirname, "captures", "captura-n2.jsonl")
     },
-
-    // Recomendado antes de levar para a bancada: proteger o editor com senha.
-    // Gere o hash com:  node-red admin hash-pw
-    // adminAuth: { type: "credentials", users: [{ username: "grupo1", password: "HASH_AQUI", permissions: "*" }] },
 
     logging: { console: { level: "info", metrics: false, audit: false } },
     functionExternalModules: false

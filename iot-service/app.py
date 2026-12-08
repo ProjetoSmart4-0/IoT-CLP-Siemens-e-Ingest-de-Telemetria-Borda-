@@ -28,6 +28,9 @@ Rotas (contrato openapi-spec.yaml, prefixo /api/v1). Perfis: ver RBAC_PROFILE ab
   GET  /api/v1/telemetry/status      -> ROLES_READ (JWT)
   GET  /api/v1/telemetry/history     -> ROLES_READ (JWT)
   POST /api/v1/telemetry/commands    -> ROLES_COMMAND (JWT); EMERGENCY_STOP: qualquer perfil logado
+                                        (503 se o broker MQTT não confirmar a entrega)
+  POST /api/v1/telemetry/log         -> formato simples da Sprint 3 (X-API-Key)
+  WS   /ws?token=...  (ou /?token=)  -> broker WebSocket (broker.py): INGEST_API_KEY ou JWT
 
 Executar localmente:
   pip install -r requirements.txt
@@ -35,9 +38,11 @@ Executar localmente:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import queue
 import secrets
 import ssl
 import threading
@@ -53,6 +58,8 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+import broker
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s [iot-service] %(message)s")
@@ -136,7 +143,8 @@ class TelemetryIn(BaseModel):
     machine_id: str = Field("SMART-40-PLANTA-N2", max_length=60)
     timestamp: datetime = Field(..., description="Momento da LEITURA no CLP (não o da gravação)")
     machine_state: MachineState
-    belt_speed: Optional[float] = Field(None, ge=0, le=999.99)   # NUMERIC(5,2)
+    # A coluna é NUMERIC(5,2); acima de 999,99 o valor fica só em raw_payload (ver _coluna_velocidade).
+    belt_speed: Optional[float] = Field(None, ge=0, le=1_000_000)
     buttons: Buttons = Buttons()
     event: Optional[str] = None
     seq: Optional[int] = None
@@ -146,6 +154,28 @@ class TelemetryIn(BaseModel):
     @classmethod
     def _ensure_tz(cls, v: datetime) -> datetime:
         return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+
+
+class TelemetryLogIn(BaseModel):
+    """Formato simples pedido no guia da Sprint 3 (POST /api/v1/telemetry/log)."""
+    machine_id: str = Field(..., min_length=1, max_length=60)
+    belt_speed: Optional[float] = Field(None, ge=0, le=1_000_000)
+    is_running: bool
+    created_at: Optional[datetime] = None
+    msg_id: Optional[str] = Field(None, min_length=8, max_length=120)
+
+    def to_telemetry(self) -> TelemetryIn:
+        quando = self.created_at or datetime.now(timezone.utc)
+        msg_id = self.msg_id
+        if not msg_id:
+            if self.created_at:      # mesmo registro reenviado = mesma chave (não duplica)
+                base = f"{self.machine_id}|{self.created_at.isoformat()}|{self.belt_speed}|{self.is_running}"
+                msg_id = "log-" + hashlib.sha256(base.encode()).hexdigest()[:32]
+            else:
+                msg_id = "log-" + uuid.uuid4().hex
+        return TelemetryIn(msg_id=msg_id, machine_id=self.machine_id, timestamp=quando,
+                           machine_state="RUNNING" if self.is_running else "STOPPED",
+                           belt_speed=self.belt_speed, belt_running=self.is_running, source="LOG_API")
 
 
 class IngestResult(BaseModel):
@@ -177,6 +207,11 @@ RETURNING id;
 
 SELECT_COLS = """id, timestamp, machine_state::text AS machine_state, belt_speed,
                  start_button_pressed, stop_button_pressed, emergency_pressed, reset_pressed, raw_payload"""
+
+
+def _coluna_velocidade(v: Optional[float]) -> Optional[float]:
+    """NUMERIC(5,2) aceita até 999,99. Valores maiores (ex.: RPM) ficam apenas no raw_payload."""
+    return v if v is None or round(v, 2) <= 999.99 else None
 
 
 class PostgresRepository:
@@ -219,7 +254,7 @@ class PostgresRepository:
             for t in items:
                 raw = t.model_dump(mode="json")
                 cur.execute(INSERT_SQL, (
-                    t.timestamp, t.machine_state, t.belt_speed,
+                    t.timestamp, t.machine_state, _coluna_velocidade(t.belt_speed),
                     t.buttons.start_pressed, t.buttons.stop_pressed,
                     t.buttons.emergency_pressed, t.buttons.reset_pressed,
                     json.dumps(raw, ensure_ascii=False), t.msg_id))
@@ -264,18 +299,23 @@ def ingest(repo, items: List[TelemetryIn]) -> IngestResult:
 # ASSINANTE MQTT (HiveMQ Cloud -> banco)
 # =============================================================================
 class MqttBridge:
-    """Sessão persistente (clean_session=False + QoS 1): se o iot-service cair, o HiveMQ
-    guarda as mensagens e entrega quando ele voltar."""
+    """Sessão persistente (clean_session=False + QoS 1) com PUBACK MANUAL: a mensagem só é
+    confirmada ao broker DEPOIS de gravada no banco. Se o banco cair, tenta de novo; se o
+    serviço ou a conexão cair antes da confirmação, o broker reentrega (msg_id evita duplicata)."""
 
     def __init__(self, repo):
         self.repo = repo
         self.client = None
         self.connected = False
+        self._fila: "queue.Queue" = queue.Queue()
+        self._geracao = 0                       # muda a cada desconexão
+        self._parar = threading.Event()
+        self._worker = None
 
     def start(self):
         import paho.mqtt.client as mqtt
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=MQTT_CLIENT_ID,
-                                  clean_session=False, protocol=mqtt.MQTTv311)
+                                  clean_session=False, protocol=mqtt.MQTTv311, manual_ack=True)
         if MQTT_USER:
             self.client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
         if MQTT_TLS:
@@ -284,11 +324,14 @@ class MqttBridge:
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
+        self._worker = threading.Thread(target=self._consumir, name="mqtt-gravador", daemon=True)
+        self._worker.start()
         self.client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=30)
         self.client.loop_start()
         log.info("Assinante MQTT iniciado -> %s:%s (TLS=%s)", MQTT_HOST, MQTT_PORT, MQTT_TLS)
 
     def stop(self):
+        self._parar.set()
         if self.client:
             self.client.loop_stop()
             self.client.disconnect()
@@ -297,7 +340,13 @@ class MqttBridge:
         if not (self.client and self.connected):
             return False
         info = self.client.publish(topic, json.dumps(payload), qos=1)
-        return info.rc == 0
+        if info.rc != 0:
+            return False
+        try:
+            info.wait_for_publish(timeout=3)    # espera o PUBACK do broker
+        except (RuntimeError, ValueError):
+            return False
+        return info.is_published()
 
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code == 0:
@@ -309,6 +358,7 @@ class MqttBridge:
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         self.connected = False
+        self._geracao += 1                      # o que não foi confirmado será reentregue
         log.warning("MQTT desconectado (%s). Reconectando automaticamente...", reason_code)
 
     def _on_message(self, client, userdata, msg):
@@ -316,11 +366,41 @@ class MqttBridge:
             item = TelemetryIn.model_validate(json.loads(msg.payload))
         except (ValueError, ValidationError) as e:
             log.warning("Mensagem inválida descartada em %s: %s", msg.topic, str(e)[:300])
+            client.ack(msg.mid, msg.qos)        # reentregar não adiantaria
             return
-        try:
-            ingest(self.repo, [item])
-        except Exception:
-            log.exception("Erro ao gravar telemetria %s", item.msg_id)
+        # Não grava aqui: a thread de rede do MQTT precisa continuar livre (keepalive).
+        self._fila.put((self._geracao, msg.mid, msg.qos, item))
+
+    def _consumir(self):
+        while not self._parar.is_set():
+            try:
+                entrada = self._fila.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            self._gravar_e_confirmar(*entrada)
+
+    def _gravar_e_confirmar(self, geracao, mid, qos, item):
+        espera = 1
+        while geracao == self._geracao and not self._parar.is_set():
+            try:
+                ingest(self.repo, [item])
+                break
+            except Exception as e:
+                if _erro_permanente(e):
+                    log.error("Telemetria %s recusada pelo banco (descartada): %s", item.msg_id, e)
+                    break
+                log.error("Banco indisponível; %s será gravada de novo em %ss: %s", item.msg_id, espera, e)
+                self._parar.wait(espera)
+                espera = min(espera * 2, 30)
+        else:
+            return                              # sem PUBACK: o broker reentrega
+        if geracao == self._geracao:
+            self.client.ack(mid, qos)
+
+
+def _erro_permanente(e: Exception) -> bool:
+    """Classe 22 (dado inválido) e 23 (restrição) do Postgres: tentar de novo não resolve."""
+    return str(getattr(e, "pgcode", "") or "")[:2] in ("22", "23")
 
 
 # =============================================================================
@@ -348,6 +428,25 @@ def _extract_user(claims: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _decodificar_jwt(token: str) -> Dict[str, Any]:
+    return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM], audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
+                      leeway=JWT_LEEWAY_SECONDS, options={"verify_aud": JWT_AUDIENCE is not None})
+
+
+def _jwt_do_broker(token: str) -> Optional[Dict[str, Any]]:
+    """Mesma validação da API, mas o WebSocket exige token válido mesmo com AUTH_ENABLED=false."""
+    if not JWT_SECRET:
+        return None
+    try:
+        claims = _decodificar_jwt(token)
+    except jwt.InvalidTokenError as e:
+        log.warning("WebSocket: JWT recusado: %s", type(e).__name__)
+        return None
+    claims["role"] = _extract_role(claims)
+    claims["sub"] = _extract_user(claims)
+    return claims
+
+
 def get_current_user(authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
     if not AUTH_ENABLED:
         return {"sub": "dev-local", "role": "ADMIN"}
@@ -357,9 +456,7 @@ def get_current_user(authorization: Optional[str] = Header(None)) -> Dict[str, A
     if not JWT_SECRET:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "JWT_SECRET não configurado")
     try:
-        claims = jwt.decode(authorization[7:].strip(), JWT_SECRET, algorithms=[JWT_ALGORITHM],
-                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER, leeway=JWT_LEEWAY_SECONDS,
-                            options={"verify_aud": JWT_AUDIENCE is not None})
+        claims = _decodificar_jwt(authorization[7:].strip())
     except jwt.ExpiredSignatureError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token expirado", headers={"WWW-Authenticate": "Bearer"})
     except jwt.InvalidTokenError as e:
@@ -399,6 +496,9 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "repo", None) is None:      # testes podem injetar um repositório falso
         app.state.repo = PostgresRepository(DATABASE_URL)
     app.state.mqtt = None
+    if MQTT_SUBSCRIBE and not (MQTT_TLS and MQTT_USER):
+        log.warning("MQTT SEM TLS e/ou SEM usuário: em broker público qualquer pessoa pode ler a "
+                    "telemetria, enviar dados falsos e publicar comandos. Use um broker privado.")
     if MQTT_SUBSCRIBE:
         if not MQTT_HOST:
             log.error("MQTT_SUBSCRIBE=true, mas MQTT_HOST está vazio")
@@ -410,10 +510,16 @@ async def lifespan(app: FastAPI):
         app.state.mqtt.stop()
 
 
-SERVICE_VERSION = "0.3.0-gateway-g5"
+SERVICE_VERSION = "0.5.0-nuvem-gratis"
 app = FastAPI(title="iot-service — Telemetria SMART 4.0 (Grupo 1)", version=SERVICE_VERSION, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST"],
                    allow_headers=["Authorization", "Content-Type", "X-API-Key"])
+broker.instalar_filtro_de_log()      # nunca registrar o token do WebSocket
+broker.configurar(
+    chave_agente=INGEST_API_KEY, ler_jwt=_jwt_do_broker, tolerancia_s=JWT_LEEWAY_SECONDS,
+    pode_ler=lambda papel: papel in ROLES_READ,
+    pode_comandar=lambda papel, acao: papel in ROLES_COMMAND or (EMERGENCY_ANY_ROLE and acao in EMERGENCY_COMMANDS))
+app.include_router(broker.router)
 log.info("RBAC=%s | leitura=%s | comandos=%s | EMERGENCY_STOP de qualquer perfil=%s",
          RBAC_PROFILE, sorted(ROLES_READ), sorted(ROLES_COMMAND), EMERGENCY_ANY_ROLE)
 
@@ -447,7 +553,10 @@ def _to_status(row: Dict[str, Any]) -> Dict[str, Any]:
         raw = json.loads(raw)
     ts: datetime = row["timestamp"]
     age = (datetime.now(timezone.utc) - ts).total_seconds()
-    speed = float(row["belt_speed"]) if row.get("belt_speed") is not None else None
+    speed = row.get("belt_speed")
+    if speed is None:
+        speed = raw.get("belt_speed")
+    speed = float(speed) if speed is not None else None
     state = row["machine_state"]
     return {
         "timestamp": ts.isoformat(),
@@ -531,6 +640,12 @@ def ingest_http(payload: Union[TelemetryIn, List[TelemetryIn]] = Body(...), repo
     return ingest(repo, items)
 
 
+@app.post("/api/v1/telemetry/log", response_model=IngestResult, tags=["Grupo 1: Telemetria & CLP"],
+          dependencies=[Depends(require_ingest_key)])
+def telemetry_log(registro: TelemetryLogIn, repo=Depends(get_repo)):
+    return ingest(repo, [registro.to_telemetry()])
+
+
 @app.get("/api/v1/telemetry/status", tags=["Grupo 1: Telemetria & CLP"])
 def telemetry_status(machine_id: Optional[str] = Query(None), repo=Depends(get_repo),
                      user=Depends(require_roles(lambda: ROLES_READ))):
@@ -585,7 +700,11 @@ def telemetry_command(cmd: MachineCommand, request: Request, user=Depends(get_cu
     else:
         log.info("Comando %s id=%s solicitado por %s (%s) - publicado=%s",
                  command, envelope["command_id"], user.get("sub"), role, delivered)
-    return {"status": "ACCEPTED", **envelope, "delivered_to_broker": delivered,
+    if not delivered:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {
+            "status": "NOT_DELIVERED", **envelope, "delivered_to_broker": False,
+            "note": "O broker MQTT NÃO confirmou o comando. Em emergência, use o botão físico."})
+    return {"status": "ACCEPTED", **envelope, "delivered_to_broker": True,
             "note": "Comando publicado para a borda. Fora do simulador a borda é somente leitura "
                     "(ack em industria40/telemetry/commands/ack)."}
 
