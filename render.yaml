@@ -1,51 +1,68 @@
-# Blueprint do Render para publicar o iot-service (Grupo 1) com URL pública.
-# Render → New → Blueprint → escolha este repositório. Os valores com "sync: false" são pedidos
-# na tela do Render e NUNCA ficam no Git (JWT_SECRET do Grupo 5, banco do Grupo 3, senha MQTT).
+# Blueprint do Render (Grupo 1): UM serviço grátis com API, painel e broker WebSocket.
+# Todas as variáveis estão como "sync: false": os VALORES ficam só no painel do Render e este arquivo
+# não os sobrescreve. São as mesmas 25 variáveis que o serviço já usa.
 services:
   - type: web
-    name: smart40-iot-service-g1          # a URL fica https://smart40-iot-service-g1.onrender.com (se o nome estiver livre)
+    name: smart40-iot-service-g1
     runtime: docker
     rootDir: iot-service
     dockerfilePath: ./Dockerfile
     dockerContext: .
     plan: free
     region: oregon
-    healthCheckPath: /health/live         # não depende do banco: o deploy sobe mesmo antes do Neon estar pronto
+    healthCheckPath: /health/live         # não depende do banco
     autoDeploy: true
     envVars:
+      # --- autenticação / API
       - key: AUTH_ENABLED
-        value: "true"
-      - key: JWT_SECRET                   # o valor que o Grupo 5 mandou no privado (o MESMO do gateway)
+        sync: false
+      - key: JWT_SECRET
         sync: false
       - key: JWT_ALGORITHM
-        value: HS256
-      - key: RBAC_PROFILE                 # roteiro = matriz aplicada pelo gateway do G5
-        value: roteiro
+        sync: false
+      - key: JWT_AUDIENCE
+        sync: false
+      - key: JWT_ISSUER
+        sync: false
+      - key: JWT_LEEWAY_SECONDS
+        sync: false
+      - key: RBAC_PROFILE
+        sync: false
+      - key: ROLES_READ
+        sync: false
+      - key: ROLES_COMMAND
+        sync: false
       - key: EMERGENCY_ANY_ROLE
-        value: "true"
+        sync: false
       - key: COMMAND_TTL_SECONDS
-        value: "10"
-      - key: DATABASE_URL                 # Neon (Grupo 3)
         sync: false
       - key: INGEST_API_KEY
-        generateValue: true
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: EDGE_STALE_SECONDS
+        sync: false
+      - key: LOG_LEVEL
+        sync: false
+      # --- banco
+      - key: DATABASE_URL
+        sync: false
+      # --- MQTT
       - key: MQTT_SUBSCRIBE
-        value: "true"
-      - key: MQTT_HOST                    # ex.: abc123.s1.eu.hivemq.cloud
+        sync: false
+      - key: MQTT_HOST
         sync: false
       - key: MQTT_PORT
-        value: "8883"
+        sync: false
       - key: MQTT_TLS
-        value: "true"
+        sync: false
       - key: MQTT_USER
-        value: iot-service
+        sync: false
       - key: MQTT_PASSWORD
         sync: false
       - key: MQTT_CLIENT_ID
-        value: iot-service-grupo1
-      - key: EDGE_STALE_SECONDS
-        value: "15"
-      - key: CORS_ORIGINS                 # o front fala com o gateway, não com este serviço
-        value: https://smart40-auth-gateway.onrender.com
-      - key: LOG_LEVEL
-        value: INFO
+        sync: false
+      - key: MQTT_TOPIC_DATA
+        sync: false
+      - key: MQTT_TOPIC_COMMANDS
+        sync: false

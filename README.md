@@ -1,5 +1,11 @@
 # Grupo 1 — IoT, CLP Siemens & Ingestão de Telemetria (Borda)
 
+> **Versão 0.5 (nuvem 100% grátis).** Comece por **[`docs/proximos-passos.md`](docs/proximos-passos.md)**.
+> A nuvem é **um único serviço no Render** (API, painel e broker WebSocket em `/ws`),
+> banco no **Neon** e MQTT em um broker **privado** (EMQX Serverless). O HiveMQ Serverless citado nas seções
+> antigas abaixo encerra em 31/12/2026, e o deploy no Cloud Run foi substituído pelo Render.
+> O projeto continua **somente leitura** no CLP.
+
 Planta N2 / SMART 4.0. Este repositório tem a **Sprint 2** (abaixo) e a Sprint 1 (mais para baixo, sem mudanças).
 
 ```
@@ -53,7 +59,7 @@ Decisões e pendências: `docs/decisions/G1-decisoes-sprint2.md`.
   na sessão que enviou. Em `INPUT_MODE=SIMULADOR` o comando vai ao simulador; em `CLP`/`REPLAY` **nada é escrito**
   (projeto somente leitura) e o ack volta com `aceito=false`.
 - Variáveis de ambiente da aba (opcionais): `WS_TOKEN`, `ELIPSE_ENABLED=true`, `ELIPSE_URL`.
-- **Painel de teste:** abra `painel-teste/painel-teste-botoes.html` no navegador, clique em *Conectar ao Node-RED* e em
+- **Painel de teste:** abra `painel-teste/painel-teste-botoes.html` no navegador, clique em escolha *Node-RED neste computador*, clique em *Conectar* e depois em
   *Rodar teste completo*. Teste do fluxo sem Node-RED: `node node-red/tests/spa-websocket.test.js`.
 
 ### Rodar no Windows (sem Docker)
@@ -65,7 +71,7 @@ npm install -g --unsafe-perm node-red
 mkdir %USERPROFILE%\.node-red
 cd /d %USERPROFILE%\.node-red
 npm install node-red-contrib-s7@3.1.3
-copy /Y CAMINHO\DO\REPOSITORIO\grupo1-iot\node-red\settings.js %USERPROFILE%\.node-red\settings.js
+copy /Y CAMINHO\DO\REPOSITORIO\node-red\settings.js %USERPROFILE%\.node-red\settings.js
 set NODE_OPTIONS=--tls-min-v1.3
 node-red
 ```
@@ -189,7 +195,7 @@ Opção A, **Node-RED instalado direto** (Node.js 18+):
 ```bash
 npm install -g --unsafe-perm node-red
 cd ~/.node-red && npm install node-red-contrib-s7
-# acrescente o bloco "contextStorage" de node-red/settings.js ao ~/.node-red/settings.js
+# copie node-red/settings.js para ~/.node-red/settings.js (faça backup; ele habilita o SQLite da outbox)
 node-red
 ```
 
@@ -245,28 +251,9 @@ O banco precisa ter o `init-db-industria40.sql` aplicado (Grupo 3). Recomendamos
 psql "$DATABASE_URL" -f db/001_telemetry_msg_id.sql
 ```
 
-### Deploy no Cloud Run (Sprint 2 — fora do escopo do Marco 1)
+### Deploy
 
-O runbook da Sprint 1 não inclui deploy. Os comandos ficam aqui para quando a turma liberar.
-
-
-```bash
-cd iot-service
-gcloud run deploy iot-service --source . --region us-central1 \
-  --min-instances=1 --max-instances=1 --no-cpu-throttling --allow-unauthenticated \
-  --set-env-vars "AUTH_ENABLED=true,MQTT_SUBSCRIBE=true,MQTT_HOST=xxxx.s1.eu.hivemq.cloud,MQTT_PORT=8883,MQTT_USER=iot-service" \
-  --set-secrets "DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest,MQTT_PASSWORD=mqtt-password:latest,INGEST_API_KEY=ingest-key:latest"
-```
-
-Por que essas flags:
-
-- **`--min-instances=1 --no-cpu-throttling`**: o assinante MQTT precisa de um processo sempre ativo, e
-  o Cloud Run normalmente desliga a instância sem requisições HTTP. **Isso sai do plano gratuito se
-  ficar ligado 24 h/dia.** Fora do horário do laboratório, use `gcloud run services update iot-service --min-instances=0`.
-  Enquanto o serviço estiver parado, o HiveMQ guarda as mensagens na sessão persistente (dentro dos limites do plano).
-- **`--max-instances=1`**: duas instâncias com o mesmo `MQTT_CLIENT_ID` ficariam derrubando uma à outra.
-- Alternativa sem instância fixa: a borda chamar `POST /api/v1/telemetry/ingest` por HTTP. A rota já
-  existe; vale decidir com o professor e o Grupo 5 qual caminho será o oficial.
+O deploy atual é no **Render** (`render.yaml`). Veja `docs/proximos-passos.md`.
 
 ## Testes automatizados
 

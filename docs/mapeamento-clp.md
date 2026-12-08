@@ -1,6 +1,6 @@
 # Mapeamento do CLP Siemens S7-1200 — Grupo 1 (Sprint 1, item 1)
 
-Fonte: tabela de variáveis do `flows.json` que já roda na bancada (aba **ESTOQUE**), nó `s7 endpoint`.
+Fonte: tabela de variáveis do `docs/legado/flows-bancada-antigo.json` (fluxo antigo da bancada) (aba **ESTOQUE**), nó `s7 endpoint`.
 **Planilha de confirmação (formato do runbook): `docs/tags/tabela-tags-grupo1.csv`.**
 Os endereços abaixo **existem no CLP**; o que precisa ser validado na bancada é o **significado**
 de cada bit (coluna "Validado").

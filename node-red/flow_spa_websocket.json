@@ -54,7 +54,7 @@
         "type": "function",
         "z": "spa_tab",
         "name": "montarTelemetria",
-        "func": "// Trilho 1: recebe a amostra normalizada (100 ms) do fluxo de ingestão e atualiza o contexto global.\n// NÃO publica: quem publica é o nó \"consolidar\" (uma mensagem única a cada 500 ms).\nconst s = msg.payload || {};\nconst st = s.stations || {};\nconst emergencia = s.buttons && s.buttons.emergency_pressed === true;\nconst flags = s.flags || {};\nconst pres = s.presence || {};\n\nconst telemetria = global.get('telemetria') || {\n    timestamp: new Date().toISOString(),\n    roboUR: { posicaoCartesiana: { x: 0, y: 0, z: 0 }, posicaoJuntas: [0, 0, 0, 0, 0, 0], garraFechada: false },\n    esteira: { motorLigado: false, pecaAtual: null },\n    estacoes: {\n        estoque: { status: 'AGUARDANDO', magazine: 0 }, processo: { status: 'AGUARDANDO', magazine: 0 },\n        montagem: { status: 'AGUARDANDO', magazine: 0 }, expedicao: { status: 'AGUARDANDO', magazine: 0 }\n    },\n    pedidoAtual: null\n};\n\n// Status do contrato (enum): EMERGENCIA > OPERANDO > AGUARDANDO.\n// \"segurancaOK = true\" é o estado NORMAL da estação, então não indica operação; usamos esteira/ocupado.\nfunction status(emerg, operando) { return emerg ? 'EMERGENCIA' : (operando ? 'OPERANDO' : 'AGUARDANDO'); }\nconst rodando = (e) => !!e && (e.esteira1 === true || e.esteira2 === true);\n\ntelemetria.estacoes.estoque   = { status: status(emergencia, flags.ocupado === true), magazine: 0 };\ntelemetria.estacoes.processo  = { status: status(emergencia, rodando(st.processo)),  magazine: 0 };\ntelemetria.estacoes.montagem  = { status: status(emergencia, rodando(st.montagem)),  magazine: 0 };\ntelemetria.estacoes.expedicao = { status: status(emergencia, rodando(st.expedicao)), magazine: 0 };\ntelemetria.esteira.motorLigado = s.belt_running === true;\n// magazine, robô (roboUR) e peça atual não existem no mapa de tags do CLP: ficam nos valores padrão.\n\ntelemetria.timestamp = new Date().toISOString();\nglobal.set('telemetria', telemetria);\nreturn null;",
+        "func": "// Trilho 1: recebe a amostra normalizada (100 ms) do fluxo de ingestão e atualiza o contexto global.\n// NÃO publica: quem publica é o nó \"consolidar\" (uma mensagem única a cada 500 ms).\nconst s = msg.payload || {};\nconst st = s.stations || {};\nconst emergencia = s.buttons && s.buttons.emergency_pressed === true;\nconst flags = s.flags || {};\nconst pres = s.presence || {};\n\nconst telemetria = global.get('telemetria') || {\n    timestamp: new Date().toISOString(),\n    roboUR: { posicaoCartesiana: { x: 0, y: 0, z: 0 }, posicaoJuntas: [0, 0, 0, 0, 0, 0], garraFechada: false },\n    esteira: { motorLigado: false, pecaAtual: null },\n    estacoes: {\n        estoque: { status: 'AGUARDANDO', magazine: 0 }, processo: { status: 'AGUARDANDO', magazine: 0 },\n        montagem: { status: 'AGUARDANDO', magazine: 0 }, expedicao: { status: 'AGUARDANDO', magazine: 0 }\n    },\n    pedidoAtual: null\n};\n\n// Status do contrato (enum): EMERGENCIA > OPERANDO > AGUARDANDO.\n// \"segurancaOK = true\" é o estado NORMAL da estação, então não indica operação; usamos esteira/ocupado.\nfunction status(emerg, operando) { return emerg ? 'EMERGENCIA' : (operando ? 'OPERANDO' : 'AGUARDANDO'); }\n// segurancaOK: true/false conforme o CLP; null = a estação não informou. Não muda o enum de status.\nconst seguranca = (e) => (e && typeof e.seguranca_ok === 'boolean') ? e.seguranca_ok : null;\nconst rodando = (e) => !!e && (e.esteira1 === true || e.esteira2 === true);\n\ntelemetria.estacoes.estoque   = { status: status(emergencia, flags.ocupado === true), magazine: 0, segurancaOK: null };  // sem tag de segurança no mapa\ntelemetria.estacoes.processo  = { status: status(emergencia, rodando(st.processo)),  magazine: 0, segurancaOK: seguranca(st.processo) };\ntelemetria.estacoes.montagem  = { status: status(emergencia, rodando(st.montagem)),  magazine: 0, segurancaOK: seguranca(st.montagem) };\ntelemetria.estacoes.expedicao = { status: status(emergencia, rodando(st.expedicao)), magazine: 0, segurancaOK: seguranca(st.expedicao) };\ntelemetria.esteira.motorLigado = s.belt_running === true;\n// Magazines: no CLP quem lê é a aba \"G1 - Magazines (CLP)\"; o \"consolidar\" junta o valor na publicação.\n// No simulador usamos valores fixos, sempre marcados com origem SIMULADOR.\nif (s.source === 'SIMULATOR') {\n    const agora = Date.now();\n    const fixos = { estoque: 8, processo: 6, montagem: 4, expedicao: 2 };\n    const mags = {};\n    for (const nome in fixos) { mags[nome] = { valor: fixos[nome], lidoEm: agora, origem: 'SIMULADOR' }; }\n    global.set('magazines', mags);\n}\n// Robô (roboUR) e peça atual não existem no mapa de tags do CLP: ficam nos valores padrão.\n\ntelemetria.timestamp = new Date().toISOString();\nglobal.set('telemetria', telemetria);\nglobal.set('telemetria_lida_em', Date.now());\nreturn null;",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,
@@ -151,7 +151,7 @@
         "type": "function",
         "z": "spa_tab",
         "name": "gravarPedido",
-        "func": "// Trilho 2: guarda o pedido atual no contexto global para o \"consolidar\" usar.\nconst telemetria = global.get('telemetria');\nif (!telemetria) return null;\nconst p = msg.payload;\nif (p && p.trackingCode) {\n    telemetria.pedidoAtual = { trackingCode: p.trackingCode, componentId: p.componentId, status: p.status || 'EM_PRODUCAO' };\n    global.set('telemetria', telemetria);\n}\nreturn null;",
+        "func": "// Trilho 2: guarda o pedido atual no contexto global para o \"consolidar\" usar.\nconst telemetria = global.get('telemetria');\nif (!telemetria) return null;\nconst p = msg.payload;\n// Consulta respondeu \"nenhum pedido em produção\" (200 + null): limpa o pedido anterior.\nif (p === null && msg.statusCode === 200) { telemetria.pedidoAtual = null; global.set('telemetria', telemetria); return null; }\nif (p && p.trackingCode) {\n    telemetria.pedidoAtual = { trackingCode: p.trackingCode, componentId: p.componentId, status: p.status || 'EM_PRODUCAO' };\n    global.set('telemetria', telemetria);\n}\nreturn null;",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,
@@ -301,8 +301,8 @@
         "type": "function",
         "z": "spa_tab",
         "name": "aplicarComando",
-        "func": "// Aplica o comando. Saída 1 = simulador (link) · Saída 2 = ack WebSocket (só para quem enviou)\n// · Saída 3 = ack MQTT (comandos vindos da nuvem/gateway G5, que não têm sessão WebSocket).\n// Projeto é SOMENTE LEITURA no CLP (docs/mapeamento-clp.md): fora do SIMULADOR nada é escrito.\nconst c = msg.comando;\nconst modo = env.get('INPUT_MODE') || global.get('edge_input_mode') || 'SIMULADOR';\nconst daNuvem = c.canal === 'nuvem';\nconst ack = (ok, motivo) => {\n    const p = { tipo: 'ack', acao: c.acao, origem: c.origem || null, id: c.id || null,\n        aceito: ok, motivo: motivo || null, modo: modo, ts: new Date().toISOString() };\n    if (daNuvem) { p.command_id = c.id; p.requested_by = c.requested_by || null; p.role = c.role || null; }\n    return daNuvem ? [null, null, { payload: p }] : [null, { payload: p, _session: msg._session }, null];\n};\nconst out = (sim, a) => { a[0] = sim; return a; };\n\nif (modo !== 'SIMULADOR') { return out(null, ack(false, 'modo ' + modo + ': CLP somente leitura, comando não escrito')); }\nconst MAP = { START: 'START', STOP: 'STOP', RESET: 'RESET', EMERGENCY_STOP: 'EMERGENCY' };\nreturn out({ topic: 'sim_cmd', payload: MAP[c.acao] }, ack(true));\n",
-        "outputs": 3,
+        "func": "// Aplica o comando. Saída 1 = simulador (link) · Saída 2 = ack WebSocket (só para quem enviou)\n// · Saída 3 = ack MQTT (comandos vindos da nuvem/gateway G5, que não têm sessão WebSocket).\n// · Saída 4 = ack para o broker WebSocket da nuvem (flow_nuvem_broker.json).\n// Projeto é SOMENTE LEITURA no CLP (docs/mapeamento-clp.md): fora do SIMULADOR nada é escrito.\nconst c = msg.comando;\nconst modo = env.get('INPUT_MODE') || global.get('edge_input_mode') || 'DESCONHECIDO';\n// Sem saber o modo (ex.: CLP sem nenhuma leitura ainda) o comando é RECUSADO.\nconst daNuvem = c.canal === 'nuvem';\nconst ack = (ok, motivo) => {\n    const p = { tipo: 'ack', acao: c.acao, origem: c.origem || null, id: c.id || null,\n        aceito: ok, motivo: motivo || null, modo: modo, ts: new Date().toISOString() };\n    if (daNuvem) { p.command_id = c.id; p.requested_by = c.requested_by || null; p.role = c.role || null; }\n    if (c.canal === 'broker') { return [null, null, null, { payload: p }]; }\n    return daNuvem ? [null, null, { payload: p }, null] : [null, { payload: p, _session: msg._session }, null, null];\n};\nconst out = (sim, a) => { a[0] = sim; return a; };\n\nif (modo !== 'SIMULADOR') { return out(null, ack(false, 'modo ' + modo + ': CLP somente leitura, comando não escrito')); }\nconst MAP = { START: 'START', STOP: 'STOP', RESET: 'RESET', EMERGENCY_STOP: 'EMERGENCY' };\nreturn out({ topic: 'sim_cmd', payload: MAP[c.acao] }, ack(true));\n",
+        "outputs": 4,
         "timeout": 0,
         "noerr": 0,
         "initialize": "",
@@ -319,6 +319,9 @@
             ],
             [
                 "spa_mqtt_ack"
+            ],
+            [
+                "spa_lo_ack_nuvem"
             ]
         ]
     },
@@ -401,7 +404,7 @@
         "type": "function",
         "z": "spa_tab",
         "name": "consolidar",
-        "func": "// Junta o estado global numa mensagem única e publica (broadcast para todos os clientes do /ws).\nconst telemetria = global.get('telemetria');\nif (!telemetria) { return null; }   // ainda sem leitura\ntelemetria.timestamp = new Date().toISOString();\nmsg.payload = telemetria;\nreturn msg;",
+        "func": "// Junta o estado global numa mensagem única e publica (broadcast para todos os clientes do /ws).\nconst telemetria = global.get('telemetria');\nif (!telemetria) { return null; }   // ainda sem leitura\ntelemetria.timestamp = new Date().toISOString();     // momento da publicação\n// Sem leitura nova há mais de STALE_MS: mantém o último valor conhecido, marcado como velho.\nconst lida = global.get('telemetria_lida_em') || 0;\ntelemetria.stale = (Date.now() - lida) > Number(env.get('STALE_MS') || 2000);\ntelemetria.ultimaLeitura = lida ? new Date(lida).toISOString() : null;\n// Magazines. \"magazine\" continua numérico (contrato); quem consome deve olhar \"magazineOrigem\":\n// null = sem leitura (o 0 NÃO é uma contagem); magazineStale = último valor conhecido, antigo.\nconst modo = global.get('edge_input_mode');\nconst origemEsperada = modo === 'CLP' ? 'CLP' : (modo === 'SIMULADOR' ? 'SIMULADOR' : null);\nconst mags = global.get('magazines') || {};\nfor (const nome in telemetria.estacoes) {\n    const m = mags[nome];\n    const vale = !!m && m.origem === origemEsperada;\n    Object.assign(telemetria.estacoes[nome], {\n        magazine: vale ? m.valor : 0,\n        magazineOrigem: vale ? m.origem : null,\n        magazineStale: vale && (Date.now() - m.lidoEm) > Number(env.get('STALE_MS') || 2000)\n    });\n}\nmsg.payload = telemetria;\nreturn msg;",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,
@@ -412,7 +415,8 @@
         "y": 520,
         "wires": [
             [
-                "spa_ws_out"
+                "spa_ws_out",
+                "spa_lo_tel_nuvem"
             ]
         ]
     },
@@ -504,5 +508,47 @@
         "x": 960,
         "y": 680,
         "wires": []
+    },
+    {
+        "id": "spa_lo_tel_nuvem",
+        "type": "link out",
+        "z": "spa_tab",
+        "name": "telemetria → nuvem",
+        "mode": "link",
+        "links": [
+            "nuvem_li_tel"
+        ],
+        "x": 760,
+        "y": 620,
+        "wires": []
+    },
+    {
+        "id": "spa_lo_ack_nuvem",
+        "type": "link out",
+        "z": "spa_tab",
+        "name": "ack → nuvem",
+        "mode": "link",
+        "links": [
+            "nuvem_li_ack"
+        ],
+        "x": 760,
+        "y": 460,
+        "wires": []
+    },
+    {
+        "id": "spa_li_broker",
+        "type": "link in",
+        "z": "spa_tab",
+        "name": "comando do broker",
+        "links": [
+            "nuvem_lo_cmd"
+        ],
+        "x": 520,
+        "y": 460,
+        "wires": [
+            [
+                "spa_aplicar"
+            ]
+        ]
     }
 ]

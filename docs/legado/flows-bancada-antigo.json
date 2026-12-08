@@ -951,7 +951,7 @@
         "type": "debug",
         "z": "9ca85083ce77b919",
         "name": "Snapshot (sidebar + terminal)",
-        "active": true,
+        "active": false,
         "tosidebar": true,
         "console": true,
         "tostatus": false,

@@ -48,10 +48,24 @@ class FakeRepo:
         return True
 
 
+class FakeMqtt:
+    """Broker falso: confirma (ou não) a publicação dos comandos."""
+    def __init__(self, entrega=True):
+        self.entrega, self.connected, self.publicados = entrega, True, []
+
+    def publish(self, topic, payload):
+        self.publicados.append((topic, payload))
+        return self.entrega
+
+    def stop(self):
+        pass
+
+
 @pytest.fixture()
 def client():
     svc.app.state.repo = FakeRepo()
     with TestClient(svc.app) as c:
+        svc.app.state.mqtt = FakeMqtt()
         yield c
 
 
@@ -175,6 +189,19 @@ def test_comando_gestor_proibido_403(client):
 def test_comando_invalido_422(client):
     r = client.post("/api/v1/telemetry/commands", json={"command": "DESTRUIR"}, headers=auth("ADMIN"))
     assert r.status_code == 422
+
+
+def test_comando_sem_confirmacao_do_broker_503(client):
+    client.app.state.mqtt = FakeMqtt(entrega=False)
+    r = client.post("/api/v1/telemetry/commands", json={"command": "EMERGENCY_STOP"}, headers=auth("OPERATOR"))
+    assert r.status_code == 503 and r.json()["detail"]["delivered_to_broker"] is False
+
+
+def test_rota_log_da_sprint3_nao_duplica(client):
+    corpo = {"machine_id": "N2", "belt_speed": 1200, "is_running": True, "created_at": "2026-12-08T12:00:00Z"}
+    assert client.post("/api/v1/telemetry/log", json=corpo).status_code == 401
+    assert client.post("/api/v1/telemetry/log", json=corpo, headers=EDGE).json()["inserted"] == 1
+    assert client.post("/api/v1/telemetry/log", json=corpo, headers=EDGE).json()["duplicates"] == 1
 
 
 def test_health(client):
